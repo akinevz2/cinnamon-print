@@ -1,0 +1,8 @@
+{
+  "title": "opacity gremlin",
+  "canvas": { "width": 3000, "height": 3000, "background": "#111111" },
+  "lint": { "requireFragmentAssignment": false },
+  "elements": [
+    { "type": "fragment", "src": "fragment-opacity-gremlin.png", "x": 300, "y": 0, "w": 2400 }
+  ]
+}
