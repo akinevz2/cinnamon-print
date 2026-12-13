@@ -32,3 +32,5 @@ logs/
 # compose build products live inside project folders
 project/*/compose.html
 project/*/compose.body.html
+.last-stem
+*.progress
