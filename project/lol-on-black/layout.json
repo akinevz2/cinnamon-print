@@ -1,0 +1,8 @@
+{
+  "title": "lol on black",
+  "canvas": { "width": 225, "height": 225, "background": "#000000" },
+  "lint": { "requireFragmentAssignment": false },
+  "elements": [
+    { "type": "fragment", "src": "fragment-lol-keyed.png", "x": 0, "y": 0, "w": 225 }
+  ]
+}
