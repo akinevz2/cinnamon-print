@@ -27,7 +27,11 @@ SHELL := /bin/bash
 FILE ?= $(shell cat project/.last-stem 2>/dev/null || echo output)
 
 # How docker is invoked (override, e.g. DOCKER="podman", for non-docker unix users).
-DOCKER ?= docker
+# On a machine with the dots `podman` wrapper stowed (~/.local/bin/podman —
+# the opt-in podman package) the default is `podman`: under WSL the wrapper
+# builds the image on the Windows host and copies it back, and the run stays
+# local so the /work bind mount sees this repo.
+DOCKER ?= $(if $(wildcard $(HOME)/.local/bin/podman),podman,docker)
 IMAGE  ?= cinnamon-print
 
 # Mount the whole folder so the skill, templates and fragments are all visible.
@@ -42,8 +46,14 @@ PORT_FWD := -p 8899:8899
 # Without it, `bash -c <single cmd>` execs the command, making e.g. node PID 1,
 # and the kernel silently drops default-terminate signals sent to PID 1 —
 # ctrl-c / ctrl-z appear dead.
+# HAND-BACK UID: compose.mjs chowns its outputs to HOST_UID (default 1000)
+# INSIDE the container. Under rootless podman only uid 0 maps back to the
+# host user — any other uid lands in the subordinate range and the output
+# is owned by e.g. 166535 (not overwritable from the host). So: rootless
+# store -> 0, rootful docker / podman -> the invoking user's uid.
+CONTAINER_HOST_UID ?= $(if $(shell $(DOCKER) info --format '{{.Host.Security.Rootless}}' 2>/dev/null | grep -q true && echo rootless),0,$(shell id -u))
 define DOCKER_RUN
-$(DOCKER) run --rm -it --init $(VOL) $(IMAGE) bash -c $(1)
+$(DOCKER) run --rm -it --init $(VOL) -e HOST_UID=$(CONTAINER_HOST_UID) $(IMAGE) bash -c $(1)
 endef
 
 .PHONY: png pdf repl serve shell check-layout arrange dist build build-image clean
