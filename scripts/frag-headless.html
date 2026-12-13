@@ -21,6 +21,10 @@ function fail(msg) {
   throw new Error(msg);
 }
 
+// `//! texture <sampler> <file-url>` directives (same contract as the bench in
+// frag-scan.js; frag-render.sh rewrites the paths to file:// URLs).
+const TEXTURES = [...SRC.matchAll(/^\s*\/\/!\s*texture\s+(\w+)\s+(\S+)/gm)].map((m) => ({ sampler: m[1], url: m[2] }));
+
 const canvas = document.createElement("canvas");
 canvas.width = CFG.w;
 canvas.height = CFG.h;
@@ -32,6 +36,25 @@ const gl = canvas.getContext("webgl2", {
 });
 if (!gl) fail("no webgl2");
 
+function loadTexture(unit, url) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const tex = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      res({ tex, width: img.naturalWidth, height: img.naturalHeight });
+    };
+    img.onerror = () => rej(new Error("failed to load texture " + url));
+    img.src = url;
+  });
+}
+
 function compile(type, src) {
   const s = gl.createShader(type);
   gl.shaderSource(s, src);
@@ -41,7 +64,13 @@ function compile(type, src) {
   return s;
 }
 
+async function render() {
 try {
+  const texs = [];
+  for (let i = 0; i < TEXTURES.length; i++) texs.push(await loadTexture(i, TEXTURES[i].url));
+  // w/h of 0 means "the first texture's size" (`//! canvas image`).
+  if (!CFG.w && texs[0]) { canvas.width = texs[0].width; canvas.height = texs[0].height; }
+
   const vs = compile(gl.VERTEX_SHADER, `#version 300 es
 in vec2 pos;
 void main() { gl_Position = vec4(pos, 0.0, 1.0); }`);
@@ -62,11 +91,12 @@ void main() { gl_Position = vec4(pos, 0.0, 1.0); }`);
   gl.enableVertexAttribArray(loc);
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 
-  gl.uniform2f(gl.getUniformLocation(prog, "u_resolution"), CFG.w, CFG.h);
+  gl.uniform2f(gl.getUniformLocation(prog, "u_resolution"), canvas.width, canvas.height);
   gl.uniform1f(gl.getUniformLocation(prog, "u_time"), 0.0);
   gl.uniform1f(gl.getUniformLocation(prog, "u_seed"), CFG.seed ?? 0.0);
+  TEXTURES.forEach((t, i) => gl.uniform1i(gl.getUniformLocation(prog, t.sampler), i));
 
-  gl.viewport(0, 0, CFG.w, CFG.h);
+  gl.viewport(0, 0, canvas.width, canvas.height);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 
   const dataUrl = canvas.toDataURL("image/png");
@@ -74,6 +104,8 @@ void main() { gl_Position = vec4(pos, 0.0, 1.0); }`);
 } catch (e) {
   fail(String(e && e.message || e));
 }
+}
+render();
 </script>
 </body>
 </html>

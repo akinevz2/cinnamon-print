@@ -12,7 +12,9 @@
   .swatch-wrap { width:280px; }
   .swatch-label { color:#8ac; font-size:12px; margin-bottom:4px; }
   .swatch { border:1px solid #1c2a36; background:#0a1016; padding:6px; }
-  .swatch img { width:100%; display:block; cursor:grab; }
+  /* checkerboard so transparent renders (//! alpha) are visibly transparent */
+  .swatch img { width:100%; display:block; cursor:grab;
+                background: repeating-conic-gradient(#333 0% 25%, #555 0% 50%) 0 0 / 16px 16px; }
   .swatch-save { display:inline-block; margin:6px 8px 0 0; color:#68f; font-size:12px;
                  cursor:pointer; text-decoration:none; }
   .frag-error { color:#f88; background:#180b0b; border:1px solid #421; padding:8px;

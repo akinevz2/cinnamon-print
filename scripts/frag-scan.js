@@ -14,49 +14,98 @@
  * fragments".
  *
  * GL context policy: alpha:false (opaque fills — shader textures composite
- * predictably in the layout pipeline; a shader that wants transparency must
- * be exported and cut, not blended here).
+ * predictably in the layout pipeline) unless the shader opts out with a
+ * `//! alpha` directive, which renders on a transparent context (straight
+ * alpha) so the exported PNG keeps the alpha the shader writes.
+ *
+ * Shader directives (comment lines, anywhere in the .frag):
+ *   //! texture <sampler-name> <url-path>   bind an image to uniform sampler2D
+ *                                          <sampler-name> (texture unit = order)
+ *   //! canvas image                        render at the first texture's size
+ *   //! canvas <width> <height>             render at a fixed size
+ *   //! alpha                               transparent context (see above)
  */
 export class FragBench {
   constructor(width = 1024, height = 1024) {
-    this.canvas = document.createElement("canvas");
-    this.canvas.width = width;
-    this.canvas.height = height;
+    this.width = width;
+    this.height = height;
     this.lost = false;
-    this.canvas.addEventListener("webglcontextlost", (e) => {
+    this.gls = new Map(); // "opaque" | "alpha" -> { gl, canvas, vShader }
+  }
+
+  #ctx(alpha) {
+    const key = alpha ? "alpha" : "opaque";
+    if (this.gls.has(key)) return this.gls.get(key);
+    const canvas = document.createElement("canvas");
+    canvas.width = this.width;
+    canvas.height = this.height;
+    canvas.addEventListener("webglcontextlost", (e) => {
       e.preventDefault();
       this.lost = true;
     });
-    this.canvas.addEventListener("webglcontextrestored", () => {
-      this.#initGL();
+    canvas.addEventListener("webglcontextrestored", () => {
+      this.gls.delete(key);
       this.lost = false;
     });
-    this.#initGL();
-  }
-
-  #initGL() {
-    this.gl = this.canvas.getContext("webgl2", {
+    const gl = canvas.getContext("webgl2", {
       preserveDrawingBuffer: true,
-      alpha: false, // opaque fills; see header note
+      alpha, // opaque fills by default; see header note
+      premultipliedAlpha: false, // straight alpha in the exported PNG
     });
-    if (this.gl) this.#setupQuad();
+    const ctx = { gl, canvas };
+    if (gl) this.#setupQuad(ctx);
+    this.gls.set(key, ctx);
+    return ctx;
   }
 
-  #setupQuad() {
-    const gl = this.gl;
+  #setupQuad(ctx) {
+    const gl = ctx.gl;
     // Fullscreen triangle (faster and cleaner than two triangles).
     const vs = `#version 300 es
       in vec2 pos;
       void main() { gl_Position = vec4(pos, 0.0, 1.0); }`;
-    this.vShader = this.compile(gl.VERTEX_SHADER, vs);
+    ctx.vShader = this.compile(gl, gl.VERTEX_SHADER, vs);
 
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   }
 
-  compile(type, src) {
-    const gl = this.gl;
+  // `//! name args` comment lines -> { textures: [{sampler, url}], canvas, alpha }
+  static directives(src) {
+    const d = { textures: [], canvas: null, alpha: false };
+    for (const line of src.split("\n")) {
+      const m = line.match(/^\s*\/\/!\s*(\w+)\s*(.*)$/);
+      if (!m) continue;
+      const args = m[2].trim().split(/\s+/);
+      if (m[1] === "texture" && args.length >= 2) d.textures.push({ sampler: args[0], url: args[1] });
+      else if (m[1] === "canvas") d.canvas = args[0] === "image" ? { image: true } : { width: +args[0], height: +args[1] };
+      else if (m[1] === "alpha") d.alpha = true;
+    }
+    return d;
+  }
+
+  // Loads a directive's image and uploads it as a texture on unit `unit`.
+  static #uploadTexture(gl, unit, url) {
+    return new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => {
+        const tex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        res({ tex, width: img.naturalWidth, height: img.naturalHeight });
+      };
+      img.onerror = () => rej(new Error(`failed to load texture ${url}`));
+      img.src = url;
+    });
+  }
+
+  compile(gl, type, src) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
     gl.compileShader(s);
@@ -84,18 +133,38 @@ export class FragBench {
   // Returns { name, img, dataUrl } on success or { name, error } on failure.
   async renderToImage(name, fragSource, opts = {}) {
     const { time = 0.0, seed, width, height } = opts;
-    if (this.lost || !this.gl) return { name, error: "WebGL context lost — waiting for restore" };
+    if (this.lost) return { name, error: "WebGL context lost — waiting for restore" };
 
-    const gl = this.gl;
-    if (width) this.canvas.width = width;   // per-render size override
-    if (height) this.canvas.height = height;
+    const d = FragBench.directives(fragSource);
+    const { gl, canvas } = this.#ctx(d.alpha);
+    if (!gl) return { name, error: "no webgl2 context" };
+
+    // `//! texture` images, uploaded in directive order (texture unit = index).
+    const texs = [];
+    try {
+      for (let i = 0; i < d.textures.length; i++) {
+        const t = await FragBench.#uploadTexture(gl, i, d.textures[i].url);
+        texs.push(t);
+      }
+    } catch (err) {
+      return { name, error: err.message };
+    }
+
+    // Render size: explicit opt > `//! canvas` directive > bench default.
+    const size = d.canvas?.image
+      ? [texs[0]?.width ?? this.width, texs[0]?.height ?? this.height]
+      : d.canvas
+        ? [d.canvas.width, d.canvas.height]
+        : [this.width, this.height];
+    canvas.width = width ?? size[0];   // per-render size override
+    canvas.height = height ?? size[1];
 
     const prog = gl.createProgram();
     let fShader = null;
-    gl.attachShader(prog, this.vShader);
+    gl.attachShader(prog, this.gls.get(d.alpha ? "alpha" : "opaque").vShader);
 
     try {
-      fShader = this.compile(gl.FRAGMENT_SHADER, fragSource);
+      fShader = this.compile(gl, gl.FRAGMENT_SHADER, fragSource);
       gl.attachShader(prog, fShader);
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
@@ -109,14 +178,16 @@ export class FragBench {
       gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 
       // Base uniforms (null locations are silently ignored by GL).
-      gl.uniform2f(gl.getUniformLocation(prog, "u_resolution"), this.canvas.width, this.canvas.height);
+      gl.uniform2f(gl.getUniformLocation(prog, "u_resolution"), canvas.width, canvas.height);
       gl.uniform1f(gl.getUniformLocation(prog, "u_time"), time);
       gl.uniform1f(gl.getUniformLocation(prog, "u_seed"), seed ?? this.seedFrom(name));
+      // `//! texture` samplers -> their texture unit.
+      d.textures.forEach((t, i) => gl.uniform1i(gl.getUniformLocation(prog, t.sampler), i));
 
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.viewport(0, 0, canvas.width, canvas.height);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      const blob = await new Promise((res) => this.canvas.toBlob(res, "image/png"));
+      const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
       if (!blob) throw new Error("canvas.toBlob returned null");
       const url = URL.createObjectURL(blob);
 
@@ -133,10 +204,11 @@ export class FragBench {
 
       // The blob URL outlives this render (the <img> needs it); hand the
       // caller a dataURL too for server-assisted saving.
-      return { name, img, dataUrl: this.canvas.toDataURL("image/png") };
+      return { name, img, dataUrl: canvas.toDataURL("image/png") };
     } catch (err) {
       return { name, error: err.message };
     } finally {
+      for (const t of texs) gl.deleteTexture(t.tex);
       if (fShader) {
         gl.detachShader(prog, fShader);
         gl.deleteShader(fShader); // no shader leak across re-renders
