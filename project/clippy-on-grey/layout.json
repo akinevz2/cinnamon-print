@@ -1,0 +1,8 @@
+{
+  "title": "clippy on grey",
+  "canvas": { "width": 362, "height": 335, "background": "#303030" },
+  "lint": { "requireFragmentAssignment": false },
+  "elements": [
+    { "type": "fragment", "src": "fragment-clippy-keyed.png", "x": 0, "y": 0, "w": 362 }
+  ]
+}
