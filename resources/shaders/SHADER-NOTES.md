@@ -58,6 +58,23 @@ Pick ONE convention per shader, state it in a comment, and stick to it.
 - Prefer vector/list constants declared as `const int NAME[N] = int[N](...);`
   over per-branch literals.
 
+## Directives — textures, canvas size, transparency
+
+A `.frag` can carry `//!` comment lines that the bench (`scripts/frag-scan.js`)
+and the headless renderer (`scripts/frag-render.sh`) both honour:
+
+| directive | effect |
+|---|---|
+| `//! texture <sampler> <url>` | loads the image (path under `/resources/…`, served at the repo root) into texture unit *n* (directive order) and points `uniform sampler2D <sampler>` at it |
+| `//! canvas image` | renders at the first texture's pixel size (1 fragment = 1 source pixel) |
+| `//! canvas <width> <height>` | renders at a fixed size |
+| `//! alpha` | renders on a transparent context, so the alpha the shader writes survives drag-out / "Save As" / "→ fragments" |
+
+Without `//! alpha` the bench context is opaque: a shader writing `a = 0`
+exports as opaque. Working example: `clippy-keyed.frag`.
+
+Headless: `scripts/frag-render.sh s.frag 0 0 out.png` uses the `canvas image` size.
+
 ## Embedding image data in a .frag — the storage wall (measured)
 
 A `.frag` has no texture support in the bench, so any image data must ride in
